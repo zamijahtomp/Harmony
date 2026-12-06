@@ -4,7 +4,7 @@
     <string name="email_or_username">Email or username</string>
     <string name="most_listened">Most Listened</string>
     <string name="wrap_up">Year Wrap-Up</string>
-    <string name="search_songs_or_artists">Search songs or artists...</string>
+    <string name="search_songs_or_artists">Search songs or artists…</string>
     <string name="nothing_playing">Nothing playing</string>
     <string name="tap_a_song">Tap a song to start</string>
     <string name="play">Play or Pause</string>
@@ -17,4 +17,11 @@
     <string name="back">Back</string>
     <string name="no_plays_logged_yet">No plays logged yet — play a few songs in Your Library and check back!</string>
     <string name="sort">Sort</string>
+    <string name="sort_by">Sort By</string>
+    <string name="sort_order">Order</string>
+    <string name="apply">Apply</string>
+    <string name="current_queue">Current Queue</string>
+    <string name="add_song">Add Song</string>
+    <string name="close">Close</string>
+    <string name="queue_empty_message">Your queue is empty. Tap Add Song to queue a track.</string>
 </resources>

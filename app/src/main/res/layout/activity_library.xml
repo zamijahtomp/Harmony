@@ -5,6 +5,8 @@
     android:id="@+id/libraryMain"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:focusable="true"
+    android:focusableInTouchMode="true"
     android:background="?attr/harmonyScreenBackground">
 
     <TextView
@@ -77,6 +79,8 @@
         android:id="@+id/searchInput"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:focusableInTouchMode="true"
+        android:imeOptions="actionDone"
         android:layout_marginHorizontal="16dp"
         android:layout_marginTop="10dp"
         android:background="?attr/harmonySearchBackground"

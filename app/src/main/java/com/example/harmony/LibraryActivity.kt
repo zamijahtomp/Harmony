@@ -5,28 +5,36 @@ import android.content.ComponentName
 import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
-import android.widget.ImageButton
+import android.view.Gravity
+import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.NestedScrollView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.common.util.concurrent.ListenableFuture
 
 enum class SortField(val label: String) {
@@ -41,6 +49,7 @@ enum class SortField(val label: String) {
     SIZE("File Size"),
     RANDOM("Random")
 }
+
 class LibraryActivity : AppCompatActivity() {
 
     private val allSongs = mutableListOf<Song>()
@@ -48,6 +57,7 @@ class LibraryActivity : AppCompatActivity() {
     private val activeQueue = mutableListOf<Song>()
     private lateinit var songAdapter: SongAdapter
     private lateinit var listeningTracker: ListeningTracker
+    private lateinit var playbackPrefs: PlaybackPrefs
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
@@ -56,6 +66,7 @@ class LibraryActivity : AppCompatActivity() {
     private var pendingQueue: Pair<List<Song>, Int>? = null
     private var currentSortField = SortField.TITLE
     private var isAscending = true
+
     private lateinit var miniSongTitle: TextView
     private lateinit var miniSongArtist: TextView
     private lateinit var playPauseButton: ImageButton
@@ -80,6 +91,7 @@ class LibraryActivity : AppCompatActivity() {
             if (index in activeQueue.indices) {
                 currentIndex = index
                 updateMiniPlayerUI(activeQueue[index])
+                playbackPrefs.saveState(activeQueue, currentIndex, controller.shuffleModeEnabled)
                 if (controller.isPlaying) {
                     recordCurrentSongPlayIfNeeded()
                 }
@@ -88,6 +100,7 @@ class LibraryActivity : AppCompatActivity() {
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
             shuffleButton.alpha = if (shuffleModeEnabled) 1.0f else 0.5f
+            playbackPrefs.saveShuffle(shuffleModeEnabled)
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) {
@@ -123,6 +136,11 @@ class LibraryActivity : AppCompatActivity() {
                         currentIndex = safeIndex
                         countedCurrentItem = false
                         updateMiniPlayerUI(resolvedSongs[safeIndex])
+                        playbackPrefs.saveState(
+                            activeQueue,
+                            currentIndex,
+                            playbackPrefs.loadState().shuffleEnabled
+                        )
                     }
                 }
             }
@@ -133,6 +151,7 @@ class LibraryActivity : AppCompatActivity() {
         setContentView(R.layout.activity_library)
 
         listeningTracker = ListeningTracker(this)
+        playbackPrefs = PlaybackPrefs(this)
 
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.libraryMain)) { view, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
@@ -148,9 +167,25 @@ class LibraryActivity : AppCompatActivity() {
         val nextButton = findViewById<ImageButton>(R.id.nextButton)
         val queueButton = findViewById<ImageButton>(R.id.queueButton)
         val sortButton = findViewById<Button>(R.id.sortButton)
-        sortButton.setOnClickListener { showSortDialog() }
         searchInput = findViewById(R.id.searchInput)
         repeatButton = findViewById(R.id.repeatButton)
+
+        // Apply saved shuffle visual state immediately on launch
+        val savedState = playbackPrefs.loadState()
+        shuffleButton.alpha = if (savedState.shuffleEnabled) 1.0f else 0.5f
+
+        hideSearchKeyboard()
+
+        searchInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                hideSearchKeyboard()
+                true
+            } else {
+                false
+            }
+        }
+
+        sortButton.setOnClickListener { showSortDialog() }
 
         repeatButton.setOnClickListener {
             val controller = mediaController ?: return@setOnClickListener
@@ -173,13 +208,14 @@ class LibraryActivity : AppCompatActivity() {
         val recyclerView = findViewById<RecyclerView>(R.id.songsRecyclerView)
         recyclerView.layoutManager = LinearLayoutManager(this)
         songAdapter = SongAdapter(displayedSongs) { selectedSong ->
+            hideSearchKeyboard()
             val isSearching = searchInput.text.toString().trim().isNotEmpty()
             if (isSearching) {
                 startQueue(listOf(selectedSong), startIndex = 0)
             } else {
-                val indexInAll = allSongs.indexOfFirst { it.id == selectedSong.id }
-                if (indexInAll != -1) {
-                    startQueue(allSongs, startIndex = indexInAll)
+                val indexInDisplayed = displayedSongs.indexOfFirst { it.id == selectedSong.id }
+                if (indexInDisplayed != -1) {
+                    startQueue(displayedSongs, startIndex = indexInDisplayed)
                 }
             }
         }
@@ -207,8 +243,11 @@ class LibraryActivity : AppCompatActivity() {
 
         playPauseButton.setOnClickListener {
             val controller = mediaController ?: return@setOnClickListener
-            if (activeQueue.isEmpty() && allSongs.isNotEmpty()) {
-                startQueue(allSongs, startIndex = 0)
+            if (controller.mediaItemCount == 0 && activeQueue.isNotEmpty() && currentIndex in activeQueue.indices) {
+                // Restored queue from PlaybackPrefs: prepare and play without losing saved index
+                startQueue(activeQueue.toList(), startIndex = currentIndex)
+            } else if (activeQueue.isEmpty() && displayedSongs.isNotEmpty()) {
+                startQueue(displayedSongs, startIndex = 0)
             } else if (controller.isPlaying) {
                 controller.pause()
             } else {
@@ -217,15 +256,12 @@ class LibraryActivity : AppCompatActivity() {
         }
 
         shuffleButton.setOnClickListener {
-            val controller = mediaController ?: return@setOnClickListener
-            val newShuffleState = !controller.shuffleModeEnabled
-            controller.shuffleModeEnabled = newShuffleState
+            val currentlyEnabled = mediaController?.shuffleModeEnabled
+                ?: playbackPrefs.loadState().shuffleEnabled
+            val newShuffleState = !currentlyEnabled
+            mediaController?.shuffleModeEnabled = newShuffleState
             shuffleButton.alpha = if (newShuffleState) 1.0f else 0.5f
-
-            if (newShuffleState && activeQueue.isEmpty() && allSongs.isNotEmpty()) {
-                val randomStart = allSongs.indices.random()
-                startQueue(allSongs, startIndex = randomStart)
-            }
+            playbackPrefs.saveShuffle(newShuffleState)
 
             Toast.makeText(
                 this,
@@ -251,6 +287,8 @@ class LibraryActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        hideSearchKeyboard()
+
         val sessionToken = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, sessionToken).buildAsync()
         controllerFuture?.addListener({
@@ -263,15 +301,25 @@ class LibraryActivity : AppCompatActivity() {
             }
             controller?.addListener(playerListener)
             controller?.let {
-                playPauseButton.setImageResource(
-                    if (it.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
-                )
+                val savedShuffle = playbackPrefs.loadState().shuffleEnabled
+                if (it.mediaItemCount == 0) {
+                    it.shuffleModeEnabled = savedShuffle
+                }
                 shuffleButton.alpha = if (it.shuffleModeEnabled) 1.0f else 0.5f
+
                 if (it.currentMediaItemIndex in activeQueue.indices) {
                     currentIndex = it.currentMediaItemIndex
                     updateMiniPlayerUI(activeQueue[currentIndex])
                 }
+
+                playPauseButton.setImageResource(
+                    if (it.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+                )
                 updateRepeatButtonUI(it.repeatMode)
+
+                if (it.isPlaying) {
+                    recordCurrentSongPlayIfNeeded()
+                }
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -281,6 +329,12 @@ class LibraryActivity : AppCompatActivity() {
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         mediaController = null
+    }
+
+    private fun hideSearchKeyboard() {
+        searchInput.clearFocus()
+        findViewById<View>(R.id.libraryMain).requestFocus()
+        WindowCompat.getInsetsController(window, searchInput).hide(WindowInsetsCompat.Type.ime())
     }
 
     private fun recordCurrentSongPlayIfNeeded() {
@@ -301,8 +355,13 @@ class LibraryActivity : AppCompatActivity() {
         val song = activeQueue[startIndex]
         updateMiniPlayerUI(song)
 
+        val shuffleEnabled = mediaController?.shuffleModeEnabled
+            ?: playbackPrefs.loadState().shuffleEnabled
+        playbackPrefs.saveState(activeQueue, currentIndex, shuffleEnabled)
+
         val controller = mediaController ?: return
         val mediaItems = activeQueue.map { MediaItem.fromUri(it.uri) }
+        controller.shuffleModeEnabled = shuffleEnabled
         controller.setMediaItems(mediaItems, startIndex, 0L)
         controller.prepare()
         controller.play()
@@ -310,6 +369,13 @@ class LibraryActivity : AppCompatActivity() {
 
     private fun addSongToQueue(song: Song) {
         activeQueue.add(song)
+        if (currentIndex == -1) {
+            currentIndex = 0
+            updateMiniPlayerUI(song)
+        }
+        val shuffleEnabled = mediaController?.shuffleModeEnabled
+            ?: playbackPrefs.loadState().shuffleEnabled
+        playbackPrefs.saveState(activeQueue, currentIndex, shuffleEnabled)
         mediaController?.addMediaItem(MediaItem.fromUri(song.uri))
         Toast.makeText(this, "Added \"${song.title}\" to queue", Toast.LENGTH_SHORT).show()
     }
@@ -317,38 +383,6 @@ class LibraryActivity : AppCompatActivity() {
     private fun updateMiniPlayerUI(song: Song) {
         miniSongTitle.text = song.title
         miniSongArtist.text = song.artist
-    }
-
-    private fun showQueueDialog() {
-        val labels = if (activeQueue.isEmpty()) {
-            emptyArray()
-        } else {
-            activeQueue.mapIndexed { idx, song ->
-                val prefix = if (idx == currentIndex) "▶ " else "${idx + 1}. "
-                "$prefix${song.title} — ${song.artist}"
-            }.toTypedArray()
-        }
-
-        val builder = AlertDialog.Builder(this)
-            .setTitle("Current Queue (${activeQueue.size})")
-
-        if (labels.isNotEmpty()) {
-            builder.setItems(labels) { _, which ->
-                currentIndex = which
-                countedCurrentItem = false
-                val selected = activeQueue[which]
-                updateMiniPlayerUI(selected)
-                mediaController?.seekTo(which, 0L)
-                mediaController?.play()
-            }
-        } else {
-            builder.setMessage("Your queue is empty. Tap Add Song to queue a track.")
-        }
-
-        builder
-            .setPositiveButton("Add Song") { _, _ -> showAddSongToQueueDialog() }
-            .setNegativeButton("Close", null)
-            .show()
     }
 
     private fun updateRepeatButtonUI(repeatMode: Int) {
@@ -374,31 +408,59 @@ class LibraryActivity : AppCompatActivity() {
             return
         }
 
-        val songChoices = allSongs.map { "${it.title} — ${it.artist}" }.toTypedArray()
+        val dialog = BottomSheetDialog(this)
+        val sheetView = layoutInflater.inflate(R.layout.bottom_sheet_queue, null)
+        dialog.setContentView(sheetView)
 
-        AlertDialog.Builder(this)
-            .setTitle("Add Song to Queue")
-            .setItems(songChoices) { _, which ->
-                addSongToQueue(allSongs[which])
+        val titleView = sheetView.findViewById<TextView>(R.id.queueSheetTitle)
+        val emptyView = sheetView.findViewById<TextView>(R.id.queueEmptyText)
+        val scrollView = sheetView.findViewById<NestedScrollView>(R.id.queueScrollView)
+        val itemsContainer = sheetView.findViewById<LinearLayout>(R.id.queueItemsContainer)
+        val addSongButton = sheetView.findViewById<Button>(R.id.addSongToQueueButton)
+        val closeButton = sheetView.findViewById<Button>(R.id.closeQueueSheetButton)
+
+        titleView.text = getString(R.string.add_song)
+        emptyView.visibility = View.GONE
+        scrollView.visibility = View.VISIBLE
+        addSongButton.visibility = View.GONE
+
+        val density = resources.displayMetrics.density
+        val verticalMarginPx = (4 * density).toInt()
+        val horizontalPadPx = (16 * density).toInt()
+        val rowHeightPx = (44 * density).toInt()
+
+        allSongs.forEach { song ->
+            val rowBtn = Button(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    rowHeightPx
+                ).apply {
+                    setMargins(0, verticalMarginPx, 0, verticalMarginPx)
+                }
+                text = "${song.title} — ${song.artist}"
+                setBackgroundResource(R.drawable.bg_control_pill)
+                backgroundTintList = null
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                isAllCaps = false
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(horizontalPadPx, 0, horizontalPadPx, 0)
+                setOnClickListener {
+                    addSongToQueue(song)
+                    dialog.dismiss()
+                }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
+            itemsContainer.addView(rowBtn)
+        }
 
-//    private fun filterSongs(query: String) {
-//        val trimmed = query.trim().lowercase()
-//        val matches = if (trimmed.isEmpty()) {
-//            allSongs
-//        } else {
-//            allSongs.filter { song ->
-//                song.title.lowercase().contains(trimmed) ||
-//                        song.artist.lowercase().contains(trimmed)
-//            }
-//        }
-//        displayedSongs.clear()
-//        displayedSongs.addAll(matches)
-//        songAdapter.updateSongs(displayedSongs)
-//    }
+        closeButton.setOnClickListener {
+            dialog.dismiss()
+        }
+
+        dialog.show()
+    }
 
     private fun checkAudioPermission() {
         val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -482,51 +544,218 @@ class LibraryActivity : AppCompatActivity() {
             }
         }
 
-        displayedSongs.addAll(allSongs)
-        songAdapter.updateSongs(displayedSongs)
+        restoreSavedPlaybackState()
         applyFiltersAndSort()
     }
 
-    private fun showSortDialog() {
-        val options = SortField.entries.map { field ->
-            if (field == currentSortField) "✓ ${field.label}" else field.label
-        }.toTypedArray()
+    private fun restoreSavedPlaybackState() {
+        val savedState = playbackPrefs.loadState()
+        shuffleButton.alpha = if (savedState.shuffleEnabled) 1.0f else 0.5f
 
-        AlertDialog.Builder(this)
-            .setTitle("Sort Library By")
-            .setItems(options) { _, which ->
-                val selected = SortField.entries[which]
-                if (selected == SortField.RANDOM) {
-                    currentSortField = SortField.RANDOM
-                    applyFiltersAndSort()
-                } else {
-                    showSortDirectionDialog(selected)
-                }
+        if (activeQueue.isNotEmpty() || allSongs.isEmpty()) return
+
+        val songById = allSongs.associateBy { it.id }
+        val restoredQueue = savedState.queueIds.mapNotNull { songById[it] }
+
+        if (restoredQueue.isNotEmpty()) {
+            activeQueue.addAll(restoredQueue)
+            currentIndex = savedState.queueIndex.coerceIn(0, restoredQueue.lastIndex)
+            updateMiniPlayerUI(activeQueue[currentIndex])
+        } else if (savedState.lastSongId != -1L) {
+            val fallbackSong = songById[savedState.lastSongId]
+            if (fallbackSong != null) {
+                activeQueue.add(fallbackSong)
+                currentIndex = 0
+                updateMiniPlayerUI(fallbackSong)
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
-    private fun showSortDirectionDialog(field: SortField) {
-        val (ascText, descText) = when (field) {
-            SortField.TITLE, SortField.ARTIST, SortField.ALBUM, SortField.FOLDER ->
-                "A → Z" to "Z → A"
-            SortField.DATE_ADDED, SortField.YEAR ->
-                "Old → New" to "New → Old"
-            SortField.PLAY_COUNT, SortField.DURATION, SortField.SIZE ->
-                "Low → High" to "High → Low"
-            SortField.RANDOM -> return
+    private fun showSortDialog() {
+        val dialog = BottomSheetDialog(this)
+        val sheetView = layoutInflater.inflate(R.layout.bottom_sheet_sort, null)
+        dialog.setContentView(sheetView)
+
+        val fieldsContainer = sheetView.findViewById<LinearLayout>(R.id.sortFieldsContainer)
+        val orderHeader = sheetView.findViewById<TextView>(R.id.sortOrderHeader)
+        val directionRow = sheetView.findViewById<LinearLayout>(R.id.directionButtonsRow)
+        val ascButton = sheetView.findViewById<Button>(R.id.ascDirectionButton)
+        val descButton = sheetView.findViewById<Button>(R.id.descDirectionButton)
+        val applyButton = sheetView.findViewById<Button>(R.id.applySortButton)
+
+        var pendingField = currentSortField
+        var pendingAscending = isAscending
+        val fieldButtons = mutableMapOf<SortField, Button>()
+
+        fun refreshSheetState() {
+            fieldButtons.forEach { (field, btn) ->
+                val selected = field == pendingField
+                btn.text = if (selected) "✓  ${field.label}" else field.label
+                btn.alpha = if (selected) 1.0f else 0.55f
+            }
+
+            if (pendingField == SortField.RANDOM) {
+                orderHeader.alpha = 0.4f
+                directionRow.alpha = 0.4f
+                ascButton.isEnabled = false
+                descButton.isEnabled = false
+                ascButton.text = "—"
+                descButton.text = "—"
+            } else {
+                orderHeader.alpha = 1.0f
+                directionRow.alpha = 1.0f
+                ascButton.isEnabled = true
+                descButton.isEnabled = true
+
+                val (ascLabel, descLabel) = when (pendingField) {
+                    SortField.TITLE, SortField.ARTIST, SortField.ALBUM, SortField.FOLDER ->
+                        "A → Z" to "Z → A"
+                    SortField.DATE_ADDED, SortField.YEAR ->
+                        "Old → New" to "New → Old"
+                    SortField.PLAY_COUNT, SortField.DURATION, SortField.SIZE ->
+                        "Low → High" to "High → Low"
+                    SortField.RANDOM -> "" to ""
+                }
+
+                ascButton.text = if (pendingAscending) "✓ $ascLabel" else ascLabel
+                descButton.text = if (!pendingAscending) "✓ $descLabel" else descLabel
+                ascButton.alpha = if (pendingAscending) 1.0f else 0.55f
+                descButton.alpha = if (!pendingAscending) 1.0f else 0.55f
+            }
         }
 
-        val directions = arrayOf(descText, ascText)
-        AlertDialog.Builder(this)
-            .setTitle("Order (${field.label})")
-            .setItems(directions) { _, which ->
-                currentSortField = field
-                isAscending = (which == 1)
-                applyFiltersAndSort()
+        val density = resources.displayMetrics.density
+        val verticalMarginPx = (4 * density).toInt()
+        val horizontalPadPx = (16 * density).toInt()
+        val buttonHeightPx = (40 * density).toInt()
+
+        SortField.entries.forEach { field ->
+            val btn = Button(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    buttonHeightPx
+                ).apply {
+                    setMargins(0, verticalMarginPx, 0, verticalMarginPx)
+                }
+                setBackgroundResource(R.drawable.bg_control_pill)
+                backgroundTintList = null
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                isAllCaps = false
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(horizontalPadPx, 0, horizontalPadPx, 0)
+                setOnClickListener {
+                    pendingField = field
+                    refreshSheetState()
+                }
             }
-            .show()
+            fieldButtons[field] = btn
+            fieldsContainer.addView(btn)
+        }
+
+        ascButton.setOnClickListener {
+            pendingAscending = true
+            refreshSheetState()
+        }
+
+        descButton.setOnClickListener {
+            pendingAscending = false
+            refreshSheetState()
+        }
+
+        applyButton.setOnClickListener {
+            currentSortField = pendingField
+            isAscending = pendingAscending
+            applyFiltersAndSort()
+            dialog.dismiss()
+        }
+
+        refreshSheetState()
+        dialog.show()
+    }
+
+    private fun showQueueDialog() {
+        val dialog = BottomSheetDialog(this)
+        val sheetView = layoutInflater.inflate(R.layout.bottom_sheet_queue, null)
+        dialog.setContentView(sheetView)
+
+        val titleView = sheetView.findViewById<TextView>(R.id.queueSheetTitle)
+        val emptyView = sheetView.findViewById<TextView>(R.id.queueEmptyText)
+        val scrollView = sheetView.findViewById<NestedScrollView>(R.id.queueScrollView)
+        val itemsContainer = sheetView.findViewById<LinearLayout>(R.id.queueItemsContainer)
+        val addSongButton = sheetView.findViewById<Button>(R.id.addSongToQueueButton)
+        val closeButton = sheetView.findViewById<Button>(R.id.closeQueueSheetButton)
+
+        titleView.text = "${getString(R.string.current_queue)} (${activeQueue.size})"
+
+        if (activeQueue.isEmpty()) {
+            emptyView.visibility = View.VISIBLE
+            scrollView.visibility = View.GONE
+        } else {
+            emptyView.visibility = View.GONE
+            scrollView.visibility = View.VISIBLE
+
+            val density = resources.displayMetrics.density
+            val verticalMarginPx = (4 * density).toInt()
+            val horizontalPadPx = (16 * density).toInt()
+            val rowHeightPx = (44 * density).toInt()
+
+            activeQueue.forEachIndexed { idx, song ->
+                val isCurrent = idx == currentIndex
+                val label = if (isCurrent) {
+                    "▶  ${song.title} — ${song.artist}"
+                } else {
+                    "${idx + 1}.  ${song.title} — ${song.artist}"
+                }
+
+                val rowBtn = Button(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        rowHeightPx
+                    ).apply {
+                        setMargins(0, verticalMarginPx, 0, verticalMarginPx)
+                    }
+                    text = label
+                    setBackgroundResource(R.drawable.bg_control_pill)
+                    backgroundTintList = null
+                    setTextColor(Color.WHITE)
+                    textSize = 13f
+                    isAllCaps = false
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    alpha = if (isCurrent) 1.0f else 0.7f
+                    setPadding(horizontalPadPx, 0, horizontalPadPx, 0)
+                    setOnClickListener {
+                        currentIndex = idx
+                        countedCurrentItem = false
+                        updateMiniPlayerUI(song)
+                        val shuffleEnabled = mediaController?.shuffleModeEnabled
+                            ?: playbackPrefs.loadState().shuffleEnabled
+                        playbackPrefs.saveState(activeQueue, currentIndex, shuffleEnabled)
+                        if ((mediaController?.mediaItemCount ?: 0) == 0) {
+                            startQueue(activeQueue.toList(), startIndex = idx)
+                        } else {
+                            mediaController?.seekTo(idx, 0L)
+                            mediaController?.play()
+                        }
+                        dialog.dismiss()
+                    }
+                }
+                itemsContainer.addView(rowBtn)
+            }
+        }
+
+        addSongButton.setOnClickListener {
+            dialog.dismiss()
+            showAddSongToQueueDialog()
+        }
+
+        closeButton.setOnClickListener {
+            dialog.dismiss()
+        }
+
+        dialog.show()
     }
 
     private fun applyFiltersAndSort() {
