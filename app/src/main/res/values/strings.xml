@@ -24,4 +24,6 @@
     <string name="add_song">Add Song</string>
     <string name="close">Close</string>
     <string name="queue_empty_message">Your queue is empty. Tap Add Song to queue a track.</string>
+    <string name="play_pause">Play or pause</string>
+    <string name="harmony_widget_name">Harmony Mini Player</string>
 </resources>
