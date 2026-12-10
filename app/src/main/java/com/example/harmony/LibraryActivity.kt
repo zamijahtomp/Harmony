@@ -674,6 +674,39 @@ class LibraryActivity : AppCompatActivity() {
         dialog.show()
     }
 
+private fun buildOrderedQueueIndices(): List<Int> {
+    if (activeQueue.isEmpty()) return emptyList()
+
+    val controller = mediaController
+    val shuffleOn = controller?.shuffleModeEnabled
+        ?: playbackPrefs.loadState().shuffleEnabled
+    val timeline = controller?.currentTimeline
+
+    if (!shuffleOn || timeline == null || timeline.isEmpty || timeline.windowCount != activeQueue.size) {
+        return activeQueue.indices.toList()
+    }
+
+    val ordered = mutableListOf<Int>()
+    val visited = HashSet<Int>(activeQueue.size)
+    var idx = timeline.getFirstWindowIndex(true)
+
+    while (idx != androidx.media3.common.C.INDEX_UNSET && idx in activeQueue.indices && visited.add(idx)) {
+        ordered.add(idx)
+        idx = timeline.getNextWindowIndex(idx, Player.REPEAT_MODE_OFF, true)
+    }
+
+    // Fallback in case any window wasn't reached in the chain
+    if (ordered.size < activeQueue.size) {
+        activeQueue.indices.forEach { queueIdx ->
+            if (visited.add(queueIdx)) {
+                ordered.add(queueIdx)
+            }
+        }
+    }
+
+    return ordered
+}
+
     private fun showQueueDialog() {
         val dialog = BottomSheetDialog(this)
         val sheetView = layoutInflater.inflate(R.layout.bottom_sheet_queue, null)
@@ -686,7 +719,10 @@ class LibraryActivity : AppCompatActivity() {
         val addSongButton = sheetView.findViewById<Button>(R.id.addSongToQueueButton)
         val closeButton = sheetView.findViewById<Button>(R.id.closeQueueSheetButton)
 
-        titleView.text = "${getString(R.string.current_queue)} (${activeQueue.size})"
+        val isShuffled = mediaController?.shuffleModeEnabled
+            ?: playbackPrefs.loadState().shuffleEnabled
+        val suffix = if (isShuffled) " • Shuffled" else ""
+        titleView.text = "${getString(R.string.current_queue)} (${activeQueue.size})$suffix"
 
         if (activeQueue.isEmpty()) {
             emptyView.visibility = View.VISIBLE
@@ -700,12 +736,17 @@ class LibraryActivity : AppCompatActivity() {
             val horizontalPadPx = (16 * density).toInt()
             val rowHeightPx = (44 * density).toInt()
 
-            activeQueue.forEachIndexed { idx, song ->
-                val isCurrent = idx == currentIndex
+            val orderedIndices = buildOrderedQueueIndices()
+            val activeIdx = mediaController?.currentMediaItemIndex?.takeIf { it in activeQueue.indices }
+                ?: currentIndex
+
+            orderedIndices.forEachIndexed { displayPos, queueIdx ->
+                val song = activeQueue[queueIdx]
+                val isCurrent = queueIdx == activeIdx
                 val label = if (isCurrent) {
                     "▶  ${song.title} — ${song.artist}"
                 } else {
-                    "${idx + 1}.  ${song.title} — ${song.artist}"
+                    "${displayPos + 1}.  ${song.title} — ${song.artist}"
                 }
 
                 val rowBtn = Button(this).apply {
@@ -727,16 +768,14 @@ class LibraryActivity : AppCompatActivity() {
                     alpha = if (isCurrent) 1.0f else 0.7f
                     setPadding(horizontalPadPx, 0, horizontalPadPx, 0)
                     setOnClickListener {
-                        currentIndex = idx
+                        currentIndex = queueIdx
                         countedCurrentItem = false
                         updateMiniPlayerUI(song)
-                        val shuffleEnabled = mediaController?.shuffleModeEnabled
-                            ?: playbackPrefs.loadState().shuffleEnabled
-                        playbackPrefs.saveState(activeQueue, currentIndex, shuffleEnabled)
+                        playbackPrefs.saveState(activeQueue, currentIndex, isShuffled)
                         if ((mediaController?.mediaItemCount ?: 0) == 0) {
-                            startQueue(activeQueue.toList(), startIndex = idx)
+                            startQueue(activeQueue.toList(), startIndex = queueIdx)
                         } else {
-                            mediaController?.seekTo(idx, 0L)
+                            mediaController?.seekTo(queueIdx, 0L)
                             mediaController?.play()
                         }
                         dialog.dismiss()
@@ -757,7 +796,6 @@ class LibraryActivity : AppCompatActivity() {
 
         dialog.show()
     }
-
     private fun applyFiltersAndSort() {
         val query = searchInput.text?.toString()?.trim()?.lowercase().orEmpty()
         val filtered = if (query.isEmpty()) {
