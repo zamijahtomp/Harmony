@@ -47,12 +47,15 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.example.harmony.ACTION_WIDGET_OPEN_OR_PLAY" />
+                <action android:name="com.example.harmony.ACTION_WIDGET_PREV" />
+                <action android:name="com.example.harmony.ACTION_WIDGET_PLAY_PAUSE" />
+                <action android:name="com.example.harmony.ACTION_WIDGET_NEXT" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/harmony_mini_widget_info" />
         </receiver>
+
     </application>
 
 </manifest>

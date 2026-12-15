@@ -7,6 +7,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import androidx.core.content.ContextCompat
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 
 class HarmonyMiniWidget : AppWidgetProvider() {
 
@@ -22,23 +25,63 @@ class HarmonyMiniWidget : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action == ACTION_WIDGET_OPEN_OR_PLAY) {
-            val launchIntent = Intent(context, LibraryActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            context.startActivity(launchIntent)
+        val action = intent.action ?: return
+
+        if (action !in setOf(
+                ACTION_WIDGET_PREV,
+                ACTION_WIDGET_PLAY_PAUSE,
+                ACTION_WIDGET_NEXT
+            )
+        ) {
+            return
         }
+
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
+        val sessionToken = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
+        val future = MediaController.Builder(appContext, sessionToken).buildAsync()
+
+        future.addListener({
+            try {
+                val controller = future.get()
+                when (action) {
+                    ACTION_WIDGET_PREV -> controller.seekToPrevious()
+                    ACTION_WIDGET_NEXT -> controller.seekToNext()
+                    ACTION_WIDGET_PLAY_PAUSE -> {
+                        if (controller.isPlaying) {
+                            controller.pause()
+                        } else if (controller.mediaItemCount > 0) {
+                            controller.play()
+                        } else {
+                            // If nothing is loaded yet in the session, open LibraryActivity to start
+                            val launchIntent = Intent(appContext, LibraryActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            }
+                            appContext.startActivity(launchIntent)
+                        }
+                    }
+                }
+                updateAllWidgets(appContext, isPlaying = controller.isPlaying)
+            } catch (_: Exception) {
+                updateAllWidgets(appContext)
+            } finally {
+                MediaController.releaseFuture(future)
+                pendingResult.finish()
+            }
+        }, ContextCompat.getMainExecutor(appContext))
     }
 
     companion object {
-        const val ACTION_WIDGET_OPEN_OR_PLAY = "com.example.harmony.ACTION_WIDGET_OPEN_OR_PLAY"
+        const val ACTION_WIDGET_PREV = "com.example.harmony.ACTION_WIDGET_PREV"
+        const val ACTION_WIDGET_PLAY_PAUSE = "com.example.harmony.ACTION_WIDGET_PLAY_PAUSE"
+        const val ACTION_WIDGET_NEXT = "com.example.harmony.ACTION_WIDGET_NEXT"
 
-        fun updateAllWidgets(context: Context) {
+        fun updateAllWidgets(context: Context, isPlaying: Boolean? = null) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, HarmonyMiniWidget::class.java))
             if (ids.isNotEmpty()) {
                 for (id in ids) {
-                    updateWidget(context, manager, id)
+                    updateWidget(context, manager, id, isPlaying)
                 }
             }
         }
@@ -46,7 +89,8 @@ class HarmonyMiniWidget : AppWidgetProvider() {
         private fun updateWidget(
             context: Context,
             appWidgetManager: AppWidgetManager,
-            appWidgetId: Int
+            appWidgetId: Int,
+            isPlaying: Boolean? = null
         ) {
             val state = PlaybackPrefs(context).loadState()
             val views = RemoteViews(context.packageName, R.layout.widget_harmony_mini)
@@ -56,6 +100,9 @@ class HarmonyMiniWidget : AppWidgetProvider() {
 
             views.setTextViewText(R.id.widgetSongTitle, title)
             views.setTextViewText(R.id.widgetSongArtist, artist)
+
+            val playPauseIcon = if (isPlaying == true) R.drawable.ic_pause else R.drawable.ic_play
+            views.setImageViewResource(R.id.widgetPlayPauseButton, playPauseIcon)
 
             val openAppIntent = Intent(context, LibraryActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -68,16 +115,30 @@ class HarmonyMiniWidget : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widgetTextContainer, openPendingIntent)
 
-            val actionIntent = Intent(context, HarmonyMiniWidget::class.java).apply {
-                action = ACTION_WIDGET_OPEN_OR_PLAY
+            fun buildActionPendingIntent(action: String, requestCodeOffset: Int): PendingIntent {
+                val actionIntent = Intent(context, HarmonyMiniWidget::class.java).apply {
+                    this.action = action
+                }
+                return PendingIntent.getBroadcast(
+                    context,
+                    appWidgetId + requestCodeOffset,
+                    actionIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
             }
-            val actionPendingIntent = PendingIntent.getBroadcast(
-                context,
-                appWidgetId + 10000,
-                actionIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+            views.setOnClickPendingIntent(
+                R.id.widgetPrevButton,
+                buildActionPendingIntent(ACTION_WIDGET_PREV, 10000)
             )
-            views.setOnClickPendingIntent(R.id.widgetPlayPauseButton, actionPendingIntent)
+            views.setOnClickPendingIntent(
+                R.id.widgetPlayPauseButton,
+                buildActionPendingIntent(ACTION_WIDGET_PLAY_PAUSE, 20000)
+            )
+            views.setOnClickPendingIntent(
+                R.id.widgetNextButton,
+                buildActionPendingIntent(ACTION_WIDGET_NEXT, 30000)
+            )
 
             appWidgetManager.updateAppWidget(appWidgetId, views)
         }
