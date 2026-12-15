@@ -31,3 +31,5 @@ A local Android music player built with Kotlin and AndroidX Media3, designed aro
 1. Clone the repository:
    ```bash
    git clone [https://github.com/zamijahtomp/Harmony.git](https://github.com/zamijahtomp/Harmony.git)
+2. Open the project in Android Studio (Ladybug or newer recommended).
+3. Sync Gradle and run the app configuration on an Android device or emulator (API 26+, with local audio files stored on the device).
