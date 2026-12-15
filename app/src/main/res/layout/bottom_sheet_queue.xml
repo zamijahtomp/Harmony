@@ -43,7 +43,8 @@
         android:layout_width="match_parent"
         android:layout_height="280dp"
         android:layout_marginTop="10dp"
-        android:fadeScrollbars="false">
+        android:fadeScrollbars="false"
+        android:contentDescription="@string/queue_list">
 
         <LinearLayout
             android:id="@+id/queueItemsContainer"
@@ -58,23 +59,11 @@
         android:layout_marginTop="16dp"
         android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/addSongToQueueButton"
-            android:layout_width="0dp"
-            android:layout_height="42dp"
-            android:layout_marginEnd="6dp"
-            android:layout_weight="1"
-            android:background="@drawable/bg_control_pill"
-            android:text="@string/add_song"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp"
-            android:textStyle="bold"
-            app:backgroundTint="@null" />
 
         <Button
             android:id="@+id/closeQueueSheetButton"
             android:layout_width="0dp"
-            android:layout_height="42dp"
+            android:layout_height="48dp"
             android:layout_marginStart="6dp"
             android:layout_weight="1"
             android:background="@drawable/bg_control_pill"

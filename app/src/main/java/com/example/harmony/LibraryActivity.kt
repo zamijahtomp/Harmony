@@ -207,18 +207,26 @@ class LibraryActivity : AppCompatActivity() {
 
         val recyclerView = findViewById<RecyclerView>(R.id.songsRecyclerView)
         recyclerView.layoutManager = LinearLayoutManager(this)
-        songAdapter = SongAdapter(displayedSongs) { selectedSong ->
-            hideSearchKeyboard()
-            val isSearching = searchInput.text.toString().trim().isNotEmpty()
-            if (isSearching) {
-                startQueue(listOf(selectedSong), startIndex = 0)
-            } else {
-                val indexInDisplayed = displayedSongs.indexOfFirst { it.id == selectedSong.id }
-                if (indexInDisplayed != -1) {
-                    startQueue(displayedSongs, startIndex = indexInDisplayed)
+        songAdapter = SongAdapter(
+            songs = displayedSongs,
+            onSongClick = { selectedSong ->
+                hideSearchKeyboard()
+                val isSearching = searchInput.text.toString().trim().isNotEmpty()
+                if (isSearching) {
+                    startQueue(listOf(selectedSong), startIndex = 0)
+                } else {
+                    val indexInDisplayed = displayedSongs.indexOfFirst { it.id == selectedSong.id }
+                    if (indexInDisplayed != -1) {
+                        startQueue(displayedSongs, startIndex = indexInDisplayed)
+                    }
                 }
+            },
+            onSongLongClick = { selectedSong ->
+                hideSearchKeyboard()
+                showSongActionSheet(selectedSong)
             }
-        }
+        )
+
         recyclerView.adapter = songAdapter
 
         searchInput.addTextChangedListener(object : TextWatcher {
@@ -337,6 +345,53 @@ class LibraryActivity : AppCompatActivity() {
         WindowCompat.getInsetsController(window, searchInput).hide(WindowInsetsCompat.Type.ime())
     }
 
+    private fun playNextSong(song: Song) {
+        if (activeQueue.isEmpty() || currentIndex !in activeQueue.indices) {
+            addSongToQueue(song)
+            return
+        }
+        val insertIndex = currentIndex + 1
+        activeQueue.add(insertIndex, song)
+        val shuffleEnabled = mediaController?.shuffleModeEnabled
+            ?: playbackPrefs.loadState().shuffleEnabled
+        playbackPrefs.saveState(activeQueue, currentIndex, shuffleEnabled)
+        mediaController?.addMediaItem(insertIndex, MediaItem.fromUri(song.uri))
+        Toast.makeText(this, "Playing \"${song.title}\" next", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showSongActionSheet(song: Song) {
+        val dialog = BottomSheetDialog(this)
+        val sheetView = layoutInflater.inflate(R.layout.bottom_sheet_song_actions, null)
+        dialog.setContentView(sheetView)
+
+        sheetView.findViewById<TextView>(R.id.actionSongTitle).text = song.title
+        sheetView.findViewById<TextView>(R.id.actionSongSubtitle).text = "${song.artist} • ${song.album}"
+
+        sheetView.findViewById<Button>(R.id.actionPlayNextButton).setOnClickListener {
+            playNextSong(song)
+            dialog.dismiss()
+        }
+
+        sheetView.findViewById<Button>(R.id.actionAddToQueueButton).setOnClickListener {
+            addSongToQueue(song)
+            dialog.dismiss()
+        }
+
+        sheetView.findViewById<Button>(R.id.actionGoToAlbumButton).setOnClickListener {
+            searchInput.setText(song.album)
+            hideSearchKeyboard()
+            dialog.dismiss()
+        }
+
+        sheetView.findViewById<Button>(R.id.actionGoToArtistButton).setOnClickListener {
+            searchInput.setText(song.artist)
+            hideSearchKeyboard()
+            dialog.dismiss()
+        }
+
+        dialog.show()
+    }
+
     private fun recordCurrentSongPlayIfNeeded() {
         if (countedCurrentItem) return
         if (currentIndex in activeQueue.indices) {
@@ -400,66 +455,6 @@ class LibraryActivity : AppCompatActivity() {
                 repeatButton.alpha = 1.0f
             }
         }
-    }
-
-    private fun showAddSongToQueueDialog() {
-        if (allSongs.isEmpty()) {
-            Toast.makeText(this, "No songs available to add", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val dialog = BottomSheetDialog(this)
-        val sheetView = layoutInflater.inflate(R.layout.bottom_sheet_queue, null)
-        dialog.setContentView(sheetView)
-
-        val titleView = sheetView.findViewById<TextView>(R.id.queueSheetTitle)
-        val emptyView = sheetView.findViewById<TextView>(R.id.queueEmptyText)
-        val scrollView = sheetView.findViewById<NestedScrollView>(R.id.queueScrollView)
-        val itemsContainer = sheetView.findViewById<LinearLayout>(R.id.queueItemsContainer)
-        val addSongButton = sheetView.findViewById<Button>(R.id.addSongToQueueButton)
-        val closeButton = sheetView.findViewById<Button>(R.id.closeQueueSheetButton)
-
-        titleView.text = getString(R.string.add_song)
-        emptyView.visibility = View.GONE
-        scrollView.visibility = View.VISIBLE
-        addSongButton.visibility = View.GONE
-
-        val density = resources.displayMetrics.density
-        val verticalMarginPx = (4 * density).toInt()
-        val horizontalPadPx = (16 * density).toInt()
-        val rowHeightPx = (44 * density).toInt()
-
-        allSongs.forEach { song ->
-            val rowBtn = Button(this).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    rowHeightPx
-                ).apply {
-                    setMargins(0, verticalMarginPx, 0, verticalMarginPx)
-                }
-                text = "${song.title} — ${song.artist}"
-                setBackgroundResource(R.drawable.bg_control_pill)
-                backgroundTintList = null
-                setTextColor(Color.WHITE)
-                textSize = 13f
-                isAllCaps = false
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setPadding(horizontalPadPx, 0, horizontalPadPx, 0)
-                setOnClickListener {
-                    addSongToQueue(song)
-                    dialog.dismiss()
-                }
-            }
-            itemsContainer.addView(rowBtn)
-        }
-
-        closeButton.setOnClickListener {
-            dialog.dismiss()
-        }
-
-        dialog.show()
     }
 
     private fun checkAudioPermission() {
@@ -716,7 +711,6 @@ private fun buildOrderedQueueIndices(): List<Int> {
         val emptyView = sheetView.findViewById<TextView>(R.id.queueEmptyText)
         val scrollView = sheetView.findViewById<NestedScrollView>(R.id.queueScrollView)
         val itemsContainer = sheetView.findViewById<LinearLayout>(R.id.queueItemsContainer)
-        val addSongButton = sheetView.findViewById<Button>(R.id.addSongToQueueButton)
         val closeButton = sheetView.findViewById<Button>(R.id.closeQueueSheetButton)
 
         val isShuffled = mediaController?.shuffleModeEnabled
@@ -783,11 +777,6 @@ private fun buildOrderedQueueIndices(): List<Int> {
                 }
                 itemsContainer.addView(rowBtn)
             }
-        }
-
-        addSongButton.setOnClickListener {
-            dialog.dismiss()
-            showAddSongToQueueDialog()
         }
 
         closeButton.setOnClickListener {

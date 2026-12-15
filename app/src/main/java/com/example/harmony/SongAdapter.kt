@@ -8,7 +8,8 @@ import androidx.recyclerview.widget.RecyclerView
 
 class SongAdapter(
     private var songs: List<Song>,
-    private val onSongClick: (Song) -> Unit
+    private val onSongClick: (Song) -> Unit,
+    private val onSongLongClick: ((Song) -> Unit)? = null
 ) : RecyclerView.Adapter<SongAdapter.SongViewHolder>() {
 
     class SongViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -27,6 +28,10 @@ class SongAdapter(
         holder.titleText.text = song.title
         holder.artistText.text = song.artist
         holder.itemView.setOnClickListener { onSongClick(song) }
+        holder.itemView.setOnLongClickListener {
+            onSongLongClick?.invoke(song)
+            true
+        }
     }
 
     override fun getItemCount(): Int = songs.size
