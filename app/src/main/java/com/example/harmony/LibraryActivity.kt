@@ -290,6 +290,14 @@ class LibraryActivity : AppCompatActivity() {
             showQueueDialog()
         }
 
+        miniSongTitle.setOnClickListener {
+            startActivity(Intent(this, NowPlayingActivity::class.java))
+        }
+        miniSongArtist.setOnClickListener {
+            startActivity(Intent(this, NowPlayingActivity::class.java))
+        }
+
+
         checkAudioPermission()
     }
 
