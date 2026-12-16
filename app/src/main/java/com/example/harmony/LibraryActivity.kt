@@ -55,6 +55,9 @@ class LibraryActivity : AppCompatActivity() {
     private val allSongs = mutableListOf<Song>()
     private val displayedSongs = mutableListOf<Song>()
     private val activeQueue = mutableListOf<Song>()
+    private val unshuffledQueue = mutableListOf<Song>()
+    private var lastCountedSongId: Long? = null
+
     private lateinit var songAdapter: SongAdapter
     private lateinit var listeningTracker: ListeningTracker
     private lateinit var playbackPrefs: PlaybackPrefs
@@ -264,12 +267,50 @@ class LibraryActivity : AppCompatActivity() {
         }
 
         shuffleButton.setOnClickListener {
-            val currentlyEnabled = mediaController?.shuffleModeEnabled
-                ?: playbackPrefs.loadState().shuffleEnabled
+            val currentlyEnabled = playbackPrefs.loadState().shuffleEnabled
             val newShuffleState = !currentlyEnabled
-            mediaController?.shuffleModeEnabled = newShuffleState
             shuffleButton.alpha = if (newShuffleState) 1.0f else 0.5f
             playbackPrefs.saveShuffle(newShuffleState)
+
+            val currentSong = activeQueue.getOrNull(currentIndex)
+            if (newShuffleState && activeQueue.size > 1 && currentSong != null) {
+                if (unshuffledQueue.isEmpty()) {
+                    unshuffledQueue.addAll(activeQueue)
+                }
+                val rest = activeQueue.filterIndexed { idx, _ -> idx != currentIndex }.shuffled()
+                val newOrder = listOf(currentSong) + rest
+                val wasPlaying = mediaController?.isPlaying == true
+                val posMs = mediaController?.currentPosition ?: 0L
+
+                activeQueue.clear()
+                activeQueue.addAll(newOrder)
+                currentIndex = 0
+                playbackPrefs.saveState(activeQueue, currentIndex, true)
+
+                mediaController?.apply {
+                    shuffleModeEnabled = false
+                    setMediaItems(activeQueue.map { MediaItem.fromUri(it.uri) }, 0, posMs)
+                    prepare()
+                    if (wasPlaying) play()
+                }
+            } else if (!newShuffleState && unshuffledQueue.isNotEmpty() && currentSong != null) {
+                val restored = unshuffledQueue.toList()
+                val targetIdx = restored.indexOfFirst { it.id == currentSong.id }.coerceAtLeast(0)
+                val wasPlaying = mediaController?.isPlaying == true
+                val posMs = mediaController?.currentPosition ?: 0L
+
+                activeQueue.clear()
+                activeQueue.addAll(restored)
+                currentIndex = targetIdx
+                playbackPrefs.saveState(activeQueue, currentIndex, false)
+
+                mediaController?.apply {
+                    shuffleModeEnabled = false
+                    setMediaItems(activeQueue.map { MediaItem.fromUri(it.uri) }, targetIdx, posMs)
+                    prepare()
+                    if (wasPlaying) play()
+                }
+            }
 
             Toast.makeText(
                 this,
@@ -318,6 +359,10 @@ class LibraryActivity : AppCompatActivity() {
             controller?.addListener(playerListener)
             controller?.let {
                 val savedShuffle = playbackPrefs.loadState().shuffleEnabled
+                if (it.mediaItemCount > 0 && it.currentMediaItemIndex in activeQueue.indices) {
+                    currentIndex = it.currentMediaItemIndex
+                    updateMiniPlayerUI(activeQueue[currentIndex])
+                }
                 if (it.mediaItemCount == 0) {
                     it.shuffleModeEnabled = savedShuffle
                 }
@@ -402,10 +447,14 @@ class LibraryActivity : AppCompatActivity() {
 
     private fun recordCurrentSongPlayIfNeeded() {
         if (countedCurrentItem) return
-        if (currentIndex in activeQueue.indices) {
-            listeningTracker.recordPlay(activeQueue[currentIndex])
+        val song = activeQueue.getOrNull(currentIndex) ?: return
+        if (lastCountedSongId == song.id && mediaController?.isPlaying == true) {
             countedCurrentItem = true
+            return
         }
+        listeningTracker.recordPlay(song)
+        lastCountedSongId = song.id
+        countedCurrentItem = true
     }
 
     private fun startQueue(songs: List<Song>, startIndex: Int) {
@@ -414,6 +463,7 @@ class LibraryActivity : AppCompatActivity() {
         activeQueue.addAll(songs)
         currentIndex = startIndex
         countedCurrentItem = false
+        lastCountedSongId = null
 
         val song = activeQueue[startIndex]
         updateMiniPlayerUI(song)

@@ -36,6 +36,8 @@ class NowPlayingActivity : AppCompatActivity() {
     private lateinit var totalTimeView: TextView
     private lateinit var playPauseButton: ImageButton
     private lateinit var repeatButton: ImageButton
+    private lateinit var playbackPrefs: PlaybackPrefs
+    private lateinit var shuffleButton: ImageButton
 
     private var isUserSeeking = false
     private val progressHandler = Handler(Looper.getMainLooper())
@@ -94,6 +96,8 @@ class NowPlayingActivity : AppCompatActivity() {
         playPauseButton = findViewById(R.id.nowPlayingPlayPauseButton)
         val nextButton = findViewById<ImageButton>(R.id.nowPlayingNextButton)
         repeatButton = findViewById(R.id.nowPlayingRepeatButton)
+        playbackPrefs = PlaybackPrefs(this)
+        shuffleButton = findViewById(R.id.nowPlayingShuffleButton)
 
         closeButton.setOnClickListener { finish() }
 
@@ -132,6 +136,13 @@ class NowPlayingActivity : AppCompatActivity() {
             controller.repeatMode = nextMode
             updateRepeatUI(nextMode)
         }
+
+        shuffleButton.setOnClickListener {
+            val nextShuffle = !playbackPrefs.loadState().shuffleEnabled
+            playbackPrefs.saveShuffle(nextShuffle)
+            updateShuffleUI(nextShuffle)
+        }
+
     }
 
     override fun onStart() {
@@ -149,6 +160,7 @@ class NowPlayingActivity : AppCompatActivity() {
                 updateRepeatUI(it.repeatMode)
                 syncMetadataFromController()
                 progressHandler.post(updateProgressRunnable)
+                updateShuffleUI(playbackPrefs.loadState().shuffleEnabled)
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -215,4 +227,9 @@ class NowPlayingActivity : AppCompatActivity() {
         val seconds = totalSeconds % 60
         return String.format(Locale.US, "%d:%02d", minutes, seconds)
     }
+
+    private fun updateShuffleUI(enabled: Boolean) {
+        shuffleButton.alpha = if (enabled) 1.0f else 0.5f
+    }
+
 }
