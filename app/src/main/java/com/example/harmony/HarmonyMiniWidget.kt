@@ -4,12 +4,18 @@ import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
+import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 
 class HarmonyMiniWidget : AppWidgetProvider() {
 
@@ -39,7 +45,25 @@ class HarmonyMiniWidget : AppWidgetProvider() {
         val appContext = context.applicationContext
         val pendingResult = goAsync()
         val sessionToken = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
-        val future = MediaController.Builder(appContext, sessionToken).buildAsync()
+        val future: ListenableFuture<MediaController> =
+            MediaController.Builder(appContext, sessionToken).buildAsync()
+
+        val mainHandler = Handler(Looper.getMainLooper())
+        var finished = false
+        var timeoutRunnable: Runnable? = null
+        var transitionListener: Player.Listener? = null
+
+        fun finishAndCleanup(controller: MediaController?) {
+            if (finished) return
+            finished = true
+            timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            if (controller != null && transitionListener != null) {
+                runCatching { controller.removeListener(transitionListener!!) }
+            }
+            syncPrefsAndWidgets(appContext, controller)
+            runCatching { MediaController.releaseFuture(future) }
+            runCatching { pendingResult.finish() }
+        }
 
         future.addListener({
             try {
@@ -53,7 +77,6 @@ class HarmonyMiniWidget : AppWidgetProvider() {
                         } else if (controller.mediaItemCount > 0) {
                             controller.play()
                         } else {
-                            // If nothing is loaded yet in the session, open LibraryActivity to start
                             val launchIntent = Intent(appContext, LibraryActivity::class.java).apply {
                                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                             }
@@ -61,12 +84,27 @@ class HarmonyMiniWidget : AppWidgetProvider() {
                         }
                     }
                 }
-                updateAllWidgets(appContext, isPlaying = controller.isPlaying)
+
+                // Give track transitions a brief moment to update currentMediaItem before saving prefs
+                val listener = object : Player.Listener {
+                    override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                        mainHandler.postDelayed({ finishAndCleanup(controller) }, 120L)
+                    }
+
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        if (action == ACTION_WIDGET_PLAY_PAUSE) {
+                            mainHandler.postDelayed({ finishAndCleanup(controller) }, 100L)
+                        }
+                    }
+                }
+                transitionListener = listener
+                controller.addListener(listener)
+
+                val fallback = Runnable { finishAndCleanup(controller) }
+                timeoutRunnable = fallback
+                mainHandler.postDelayed(fallback, 450L)
             } catch (_: Exception) {
-                updateAllWidgets(appContext)
-            } finally {
-                MediaController.releaseFuture(future)
-                pendingResult.finish()
+                finishAndCleanup(null)
             }
         }, ContextCompat.getMainExecutor(appContext))
     }
@@ -75,6 +113,86 @@ class HarmonyMiniWidget : AppWidgetProvider() {
         const val ACTION_WIDGET_PREV = "com.example.harmony.ACTION_WIDGET_PREV"
         const val ACTION_WIDGET_PLAY_PAUSE = "com.example.harmony.ACTION_WIDGET_PLAY_PAUSE"
         const val ACTION_WIDGET_NEXT = "com.example.harmony.ACTION_WIDGET_NEXT"
+
+        private fun syncPrefsAndWidgets(context: Context, controller: MediaController?) {
+            if (controller != null && controller.currentMediaItem != null) {
+                val prefs = PlaybackPrefs(context)
+                val state = prefs.loadState()
+                val item = controller.currentMediaItem
+                val uri = item?.localConfiguration?.uri
+                val songId = uri?.let { runCatching { ContentUris.parseId(it) }.getOrNull() }
+                val title = item?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
+                    ?: querySongTitle(context, uri)
+                    ?: state.lastSongTitle
+                val artist = item?.mediaMetadata?.artist?.toString()?.takeIf { it.isNotBlank() }
+                    ?: querySongArtist(context, uri)
+                    ?: state.lastSongArtist
+                val idx = controller.currentMediaItemIndex.coerceAtLeast(0)
+
+                if (state.queueIds.isNotEmpty() && idx in state.queueIds.indices) {
+                    val queueSongs = state.queueIds.mapIndexed { i, id ->
+                        Song(
+                            id = id,
+                            title = if (i == idx) title else "",
+                            artist = if (i == idx) artist else "",
+                            album = "",
+                            folderName = "",
+                            durationMs = 0L,
+                            dateAddedSec = 0L,
+                            releaseYear = 0,
+                            sizeBytes = 0L,
+                            uri = if (i == idx && uri != null) uri
+                            else ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                        )
+                    }
+                    prefs.saveState(queueSongs, idx, state.shuffleEnabled)
+                } else if (songId != null) {
+                    val singleSong = Song(
+                        id = songId,
+                        title = title,
+                        artist = artist,
+                        album = "",
+                        folderName = "",
+                        durationMs = 0L,
+                        dateAddedSec = 0L,
+                        releaseYear = 0,
+                        sizeBytes = 0L,
+                        uri = uri
+                    )
+                    prefs.saveState(listOf(singleSong), 0, state.shuffleEnabled)
+                }
+            }
+            updateAllWidgets(context, isPlaying = controller?.isPlaying)
+        }
+
+
+        private fun querySongTitle(context: Context, uri: android.net.Uri?): String? {
+            val id = uri?.let { runCatching { ContentUris.parseId(it) }.getOrNull() } ?: return null
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Audio.Media.TITLE),
+                "${MediaStore.Audio.Media._ID} = ?",
+                arrayOf(id.toString()),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) return cursor.getString(0)?.takeIf { it.isNotBlank() }
+            }
+            return null
+        }
+
+        private fun querySongArtist(context: Context, uri: android.net.Uri?): String? {
+            val id = uri?.let { runCatching { ContentUris.parseId(it) }.getOrNull() } ?: return null
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Audio.Media.ARTIST),
+                "${MediaStore.Audio.Media._ID} = ?",
+                arrayOf(id.toString()),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) return cursor.getString(0)?.takeIf { it.isNotBlank() }
+            }
+            return null
+        }
 
         fun updateAllWidgets(context: Context, isPlaying: Boolean? = null) {
             val manager = AppWidgetManager.getInstance(context)

@@ -1,12 +1,14 @@
 package com.example.harmony
 
 import android.content.ComponentName
+import android.content.ContentUris
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.SeekBar
@@ -44,17 +46,7 @@ class NowPlayingActivity : AppCompatActivity() {
 
     private val updateProgressRunnable = object : Runnable {
         override fun run() {
-            val controller = mediaController
-            if (controller != null && !isUserSeeking) {
-                val duration = controller.duration.coerceAtLeast(0L)
-                val position = controller.currentPosition.coerceAtLeast(0L)
-                if (duration > 0L) {
-                    seekBar.max = duration.toInt()
-                    seekBar.progress = position.coerceAtMost(duration).toInt()
-                    totalTimeView.text = formatTime(duration)
-                }
-                currentTimeView.text = formatTime(position)
-            }
+            refreshProgressUI()
             progressHandler.postDelayed(this, 500L)
         }
     }
@@ -64,10 +56,22 @@ class NowPlayingActivity : AppCompatActivity() {
             playPauseButton.setImageResource(
                 if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
             )
+            refreshProgressUI()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             syncMetadataFromController()
+            refreshProgressUI()
+        }
+
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
+                events.contains(Player.EVENT_TIMELINE_CHANGED) ||
+                events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)
+            ) {
+                syncMetadataFromController()
+                refreshProgressUI()
+            }
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) {
@@ -115,6 +119,7 @@ class NowPlayingActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(bar: SeekBar?) {
                 isUserSeeking = false
                 mediaController?.seekTo(bar?.progress?.toLong() ?: 0L)
+                refreshProgressUI()
             }
         })
 
@@ -123,8 +128,13 @@ class NowPlayingActivity : AppCompatActivity() {
             if (controller.isPlaying) controller.pause() else controller.play()
         }
 
-        prevButton.setOnClickListener { mediaController?.seekToPrevious() }
-        nextButton.setOnClickListener { mediaController?.seekToNext() }
+        prevButton.setOnClickListener {
+            mediaController?.seekToPrevious()
+        }
+
+        nextButton.setOnClickListener {
+            mediaController?.seekToNext()
+        }
 
         repeatButton.setOnClickListener {
             val controller = mediaController ?: return@setOnClickListener
@@ -142,7 +152,6 @@ class NowPlayingActivity : AppCompatActivity() {
             playbackPrefs.saveShuffle(nextShuffle)
             updateShuffleUI(nextShuffle)
         }
-
     }
 
     override fun onStart() {
@@ -158,9 +167,11 @@ class NowPlayingActivity : AppCompatActivity() {
                     if (it.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
                 )
                 updateRepeatUI(it.repeatMode)
-                syncMetadataFromController()
-                progressHandler.post(updateProgressRunnable)
                 updateShuffleUI(playbackPrefs.loadState().shuffleEnabled)
+                syncMetadataFromController()
+                refreshProgressUI()
+                progressHandler.removeCallbacks(updateProgressRunnable)
+                progressHandler.post(updateProgressRunnable)
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -173,13 +184,84 @@ class NowPlayingActivity : AppCompatActivity() {
         mediaController = null
     }
 
-    private fun syncMetadataFromController() {
-        val state = PlaybackPrefs(this).loadState()
-        titleView.text = state.lastSongTitle.ifBlank { getString(R.string.nothing_playing) }
-        artistView.text = state.lastSongArtist.ifBlank { getString(R.string.tap_a_song) }
+    private fun refreshProgressUI() {
+        val controller = mediaController ?: return
+        if (isUserSeeking) return
 
-        val uri = mediaController?.currentMediaItem?.localConfiguration?.uri
+        val duration = controller.duration.coerceAtLeast(0L)
+        val position = controller.currentPosition.coerceAtLeast(0L)
+        if (duration > 0L) {
+            seekBar.max = duration.toInt()
+            seekBar.progress = position.coerceAtMost(duration).toInt()
+            totalTimeView.text = formatTime(duration)
+        } else {
+            seekBar.max = 100
+            seekBar.progress = 0
+            totalTimeView.text = formatTime(0L)
+        }
+        currentTimeView.text = formatTime(position)
+    }
+
+    private fun syncMetadataFromController() {
+        val controller = mediaController
+        val currentItem = controller?.currentMediaItem
+        val uri = currentItem?.localConfiguration?.uri
+
+        val metaTitle = currentItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
+        val metaArtist = currentItem?.mediaMetadata?.artist?.toString()?.takeIf { it.isNotBlank() }
+
+        val storeMeta = if ((metaTitle == null || metaArtist == null) && uri != null) {
+            queryMetadataFromUri(uri)
+        } else {
+            null
+        }
+
+        val state = playbackPrefs.loadState()
+        val resolvedTitle = metaTitle
+            ?: storeMeta?.first
+            ?: state.lastSongTitle.takeIf { it.isNotBlank() }
+            ?: getString(R.string.nothing_playing)
+        val resolvedArtist = metaArtist
+            ?: storeMeta?.second
+            ?: state.lastSongArtist.takeIf { it.isNotBlank() }
+            ?: getString(R.string.tap_a_song)
+
+        titleView.text = resolvedTitle
+        artistView.text = resolvedArtist
+
+//        val currentIdx = controller?.currentMediaItemIndex ?: -1
+//        if (currentIdx >= 0 && resolvedTitle != getString(R.string.nothing_playing)) {
+//            playbackPrefs.saveLastPlayed(
+//                songId = state.lastSongId,
+//                title = resolvedTitle,
+//                artist = resolvedArtist,
+//                queueIndex = currentIdx
+//            )
+//        }
+
         loadEmbeddedArtwork(uri)
+    }
+
+    private fun queryMetadataFromUri(uri: Uri): Pair<String?, String?>? {
+        val id = runCatching { ContentUris.parseId(uri) }.getOrNull() ?: return null
+        val projection = arrayOf(
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST
+        )
+        contentResolver.query(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            projection,
+            "${MediaStore.Audio.Media._ID} = ?",
+            arrayOf(id.toString()),
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val t = cursor.getString(0)?.takeIf { it.isNotBlank() }
+                val a = cursor.getString(1)?.takeIf { it.isNotBlank() }
+                return t to a
+            }
+        }
+        return null
     }
 
     private fun loadEmbeddedArtwork(uri: Uri?) {
@@ -231,5 +313,4 @@ class NowPlayingActivity : AppCompatActivity() {
     private fun updateShuffleUI(enabled: Boolean) {
         shuffleButton.alpha = if (enabled) 1.0f else 0.5f
     }
-
 }
